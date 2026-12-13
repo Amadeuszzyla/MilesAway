@@ -1,11 +1,19 @@
-import 'package:miles_away/core/widgets/app_state_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
 import 'package:miles_away/app/app.dart';
+import 'package:miles_away/core/models/api_user.dart';
+import 'package:miles_away/core/network/session_controller.dart';
+import 'package:miles_away/core/network/session_repository.dart';
+import 'package:miles_away/core/network/session_state.dart';
+import 'package:miles_away/core/widgets/app_state_view.dart';
 
 void main() {
   testWidgets('MilesAway app starts correctly', (WidgetTester tester) async {
-    await tester.pumpWidget(const MilesAwayApp());
+    await tester.pumpWidget(
+      MilesAwayApp(sessionController: _createAuthenticatedSessionController()),
+    );
+    await tester.pumpAndSettle();
 
     expect(find.text('MilesAway'), findsOneWidget);
     expect(find.text('Moje podróże'), findsOneWidget);
@@ -14,7 +22,10 @@ void main() {
   testWidgets('Bottom navigation switches between screens', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(const MilesAwayApp());
+    await tester.pumpWidget(
+      MilesAwayApp(sessionController: _createAuthenticatedSessionController()),
+    );
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Mapa'));
     await tester.pumpAndSettle();
@@ -40,7 +51,10 @@ void main() {
   testWidgets('User can open and close a details screen', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(const MilesAwayApp());
+    await tester.pumpWidget(
+      MilesAwayApp(sessionController: _createAuthenticatedSessionController()),
+    );
+    await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.text('Otwórz szczegóły'));
     await tester.pumpAndSettle();
@@ -63,7 +77,10 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(const MilesAwayApp());
+    await tester.pumpWidget(
+      MilesAwayApp(sessionController: _createAuthenticatedSessionController()),
+    );
+    await tester.pumpAndSettle();
 
     expect(find.text('MilesAway'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -129,4 +146,37 @@ void main() {
 
     expect(retryCalled, isTrue);
   });
+}
+
+SessionController _createAuthenticatedSessionController() {
+  final user = ApiUser(
+    id: 1,
+    name: 'Kyrylo',
+    username: 'kyrylo',
+    email: 'kyrylo@example.com',
+    bio: null,
+    isPublic: true,
+    createdAt: DateTime.utc(2026, 12, 13),
+  );
+
+  return SessionController(
+    _FakeSessionRepository(SessionState.authenticated(user)),
+  );
+}
+
+class _FakeSessionRepository implements SessionRepository {
+  final SessionState _state;
+
+  _FakeSessionRepository(this._state);
+
+  @override
+  Future<SessionState> restoreSession() async => _state;
+
+  @override
+  Future<void> logout() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    return super.noSuchMethod(invocation);
+  }
 }
