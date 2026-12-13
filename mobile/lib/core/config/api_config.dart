@@ -1,6 +1,15 @@
 class ApiConfig {
   static const String baseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: '',
+    defaultValue: 'http://10.0.2.2:8000/api/v1/',
   );
+
+  static const Duration connectTimeout = Duration(seconds: 15);
+  static const Duration sendTimeout = Duration(seconds: 15);
+  static const Duration receiveTimeout = Duration(seconds: 15);
+
+  static const Map<String, String> defaultHeaders = {
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+  };
 }
