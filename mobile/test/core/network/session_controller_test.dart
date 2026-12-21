@@ -10,10 +10,12 @@ class FakeSessionRepository implements SessionRepository {
   Future<SessionState> Function()? onRestore;
   Future<SessionState> Function(String token)? onSwitchAccount;
   Future<void> Function()? onLogout;
+  Future<SessionState> Function(String? usedToken)? onHandleUnauthorized;
 
   int restoreCalls = 0;
   int switchAccountCalls = 0;
   int logoutCalls = 0;
+  int handleUnauthorizedCalls = 0;
 
   String? receivedToken;
 
@@ -39,6 +41,14 @@ class FakeSessionRepository implements SessionRepository {
     logoutCalls++;
 
     await onLogout?.call();
+  }
+
+  @override
+  Future<SessionState> handleUnauthorized(String? usedToken) async {
+    handleUnauthorizedCalls++;
+
+    return onHandleUnauthorized?.call(usedToken) ??
+        const SessionState.unauthenticated();
   }
 
   @override
@@ -261,5 +271,38 @@ void main() {
     expect(controller.state?.status, SessionStatus.authenticated);
     expect(controller.state?.user?.id, 2);
     expect(controller.isLoading, isFalse);
+  });
+
+  test('Stale 401 from previous account does not log out new account in SessionController', () async {
+    final newUser = ApiUser(
+      id: 2,
+      name: 'New User',
+      username: 'newuser',
+      email: 'new@example.com',
+      bio: null,
+      isPublic: true,
+      createdAt: DateTime.utc(2026, 12, 13),
+    );
+
+    repository.onSwitchAccount = (token) async {
+      return SessionState.authenticated(newUser);
+    };
+
+    repository.onHandleUnauthorized = (usedToken) async {
+      if (usedToken == 'old-token') {
+        return SessionState.authenticated(newUser);
+      }
+      return const SessionState.unauthenticated();
+    };
+
+    await controller.switchAccount('new-token');
+
+    expect(controller.state?.status, SessionStatus.authenticated);
+    expect(controller.state?.user?.id, 2);
+
+    await controller.handleUnauthorized('old-token');
+
+    expect(controller.state?.status, SessionStatus.authenticated);
+    expect(controller.state?.user?.id, 2);
   });
 }

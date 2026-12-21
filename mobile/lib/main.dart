@@ -13,7 +13,14 @@ void main() {
 
   final tokenStorage = SecureTokenStorage();
 
-  final apiClient = ApiClient(tokenStorage: tokenStorage);
+  late final SessionController sessionController;
+
+  final apiClient = ApiClient(
+    tokenStorage: tokenStorage,
+    onUnauthorized: (token) {
+      sessionController.handleUnauthorized(token);
+    },
+  );
 
   final apiService = ApiService(apiClient);
 
@@ -23,7 +30,7 @@ void main() {
     userDataStorage: const EmptyUserDataStorage(),
   );
 
-  final sessionController = SessionController(sessionRepository);
+  sessionController = SessionController(sessionRepository);
 
   runApp(MilesAwayApp(sessionController: sessionController));
 }

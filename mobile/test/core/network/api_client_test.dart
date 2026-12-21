@@ -7,6 +7,7 @@ import 'package:miles_away/core/network/token_storage.dart';
 
 class FakeTokenStorage implements TokenStorage {
   String? token;
+  Object? readTokenError;
 
   FakeTokenStorage({this.token});
 
@@ -16,7 +17,12 @@ class FakeTokenStorage implements TokenStorage {
   }
 
   @override
-  Future<String?> readToken() async => token;
+  Future<String?> readToken() async {
+    if (readTokenError != null) {
+      throw readTokenError!;
+    }
+    return token;
+  }
 
   @override
   Future<void> deleteToken() async {
@@ -26,6 +32,13 @@ class FakeTokenStorage implements TokenStorage {
 
 class RecordingAdapter implements HttpClientAdapter {
   final List<Map<String, dynamic>> requests = [];
+  int statusCode = 200;
+  String responseBody = '{"status":"ok","timestamp":"2026-12-13T10:00:00Z"}';
+
+  RecordingAdapter({
+    this.statusCode = 200,
+    this.responseBody = '{"status":"ok"}',
+  });
 
   @override
   Future<ResponseBody> fetch(
@@ -40,8 +53,8 @@ class RecordingAdapter implements HttpClientAdapter {
     });
 
     return ResponseBody.fromString(
-      '{"status":"ok","timestamp":"2026-12-13T10:00:00Z"}',
-      200,
+      responseBody,
+      statusCode,
       headers: {
         Headers.contentTypeHeader: ['application/json'],
       },
@@ -70,19 +83,45 @@ void main() {
     apiClient.dio.close();
   });
 
-  test('Adds Bearer token to request', () async {
-    await apiClient.dio.get('health');
-
-    expect(adapter.requests.single['authorization'], 'Bearer first-test-token');
-  });
-
-  test('Does not add Authorization header without token', () async {
-    tokenStorage.token = null;
-
+  test('Public endpoint health does not include Bearer token', () async {
     await apiClient.dio.get('health');
 
     expect(adapter.requests.single['authorization'], isNull);
   });
+
+  test(
+    'Public endpoint health preserves explicitly provided Authorization token',
+    () async {
+      await apiClient.dio.get(
+        'health',
+        options: Options(
+          headers: {'Authorization': 'Bearer explicit-health-token'},
+        ),
+      );
+
+      expect(
+        adapter.requests.single['authorization'],
+        'Bearer explicit-health-token',
+      );
+    },
+  );
+
+  test('Protected endpoint me includes Bearer token', () async {
+    await apiClient.dio.get('me');
+
+    expect(adapter.requests.single['authorization'], 'Bearer first-test-token');
+  });
+
+  test(
+    'Does not add Authorization header without token on protected endpoint',
+    () async {
+      tokenStorage.token = null;
+
+      await apiClient.dio.get('me');
+
+      expect(adapter.requests.single['authorization'], isNull);
+    },
+  );
 
   test('Preserves API version prefix in request URL', () async {
     await apiClient.dio.get('health');
@@ -91,11 +130,11 @@ void main() {
   });
 
   test('Uses updated token on subsequent requests', () async {
-    await apiClient.dio.get('health');
+    await apiClient.dio.get('me');
 
     tokenStorage.token = 'second-test-token';
 
-    await apiClient.dio.get('health');
+    await apiClient.dio.get('me');
 
     expect(adapter.requests, hasLength(2));
     expect(adapter.requests[0]['authorization'], 'Bearer first-test-token');
@@ -103,11 +142,11 @@ void main() {
   });
 
   test('Does not send Authorization after token is deleted', () async {
-    await apiClient.dio.get('health');
+    await apiClient.dio.get('me');
 
     await tokenStorage.deleteToken();
 
-    await apiClient.dio.get('health');
+    await apiClient.dio.get('me');
 
     expect(adapter.requests, hasLength(2));
     expect(adapter.requests[0]['authorization'], 'Bearer first-test-token');
@@ -127,4 +166,66 @@ void main() {
 
     expect(tokenStorage.token, 'first-test-token');
   });
+
+  test(
+    'Rejects request with DioException when tokenStorage throws exception',
+    () async {
+      tokenStorage.readTokenError = Exception('Storage read failed');
+
+      await expectLater(
+        apiClient.dio.get('me'),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.type,
+            'type',
+            DioExceptionType.unknown,
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'Triggers onUnauthorized callback on 401 for protected endpoint',
+    () async {
+      String? unauthorizedToken;
+      adapter.statusCode = 401;
+
+      apiClient = ApiClient(
+        tokenStorage: tokenStorage,
+        onUnauthorized: (token) {
+          unauthorizedToken = token;
+        },
+      );
+      apiClient.dio.httpClientAdapter = adapter;
+
+      try {
+        await apiClient.dio.get('me');
+      } catch (_) {}
+
+      expect(unauthorizedToken, 'first-test-token');
+    },
+  );
+
+  test(
+    'Does not trigger onUnauthorized callback for 401 on auth/logout',
+    () async {
+      var onUnauthorizedCalled = false;
+      adapter.statusCode = 401;
+
+      apiClient = ApiClient(
+        tokenStorage: tokenStorage,
+        onUnauthorized: (_) {
+          onUnauthorizedCalled = true;
+        },
+      );
+      apiClient.dio.httpClientAdapter = adapter;
+
+      try {
+        await apiClient.dio.post('auth/logout');
+      } catch (_) {}
+
+      expect(onUnauthorizedCalled, isFalse);
+    },
+  );
 }

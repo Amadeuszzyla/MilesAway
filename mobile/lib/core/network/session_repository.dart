@@ -13,7 +13,8 @@ class SessionRepository {
   final TokenStorage _tokenStorage;
   final UserDataStorage _userDataStorage;
 
-  int _operationGeneration = 0;
+  int _mutationGeneration = 0;
+  bool _localSessionCleared = false;
   Future<void> _mutationQueue = Future<void>.value();
 
   SessionRepository({
@@ -25,13 +26,13 @@ class SessionRepository {
        _userDataStorage = userDataStorage;
 
   Future<SessionState> restoreSession() async {
-    final operation = ++_operationGeneration;
+    final operation = _mutationGeneration;
     String? token;
 
     try {
       token = await _tokenStorage.readToken();
 
-      if (operation != _operationGeneration) {
+      if (operation != _mutationGeneration) {
         return const SessionState.unavailable();
       }
 
@@ -41,13 +42,13 @@ class SessionRepository {
 
       final user = await _apiService.getCurrentUser(token: token);
 
-      if (operation != _operationGeneration) {
+      if (operation != _mutationGeneration) {
         return const SessionState.unavailable();
       }
 
       final currentToken = await _tokenStorage.readToken();
 
-      if (operation != _operationGeneration || currentToken != token) {
+      if (operation != _mutationGeneration || currentToken != token) {
         return const SessionState.unavailable();
       }
 
@@ -55,11 +56,11 @@ class SessionRepository {
     } on ApiException catch (error) {
       if (error.type == ApiErrorType.unauthorized) {
         try {
-          await _clearLocalSessionIfCurrent(
-            operation,
-            token: token,
-            tokenReadSucceeded: true,
-          );
+          await _runExclusive(() async {
+            if (operation == _mutationGeneration) {
+              await _clearLocalSession();
+            }
+          });
 
           return const SessionState.unauthenticated();
         } catch (_) {
@@ -74,12 +75,12 @@ class SessionRepository {
   }
 
   Future<SessionState> switchAccount(String newToken) async {
-    final operation = ++_operationGeneration;
+    final operation = ++_mutationGeneration;
 
     if (newToken.isEmpty) {
       try {
         await _runExclusive(() async {
-          if (operation == _operationGeneration) {
+          if (operation == _mutationGeneration) {
             await _clearLocalSession();
           }
         });
@@ -92,19 +93,22 @@ class SessionRepository {
 
     try {
       final prepared = await _runExclusive(() async {
-        if (operation != _operationGeneration) {
+        if (operation != _mutationGeneration) {
           return false;
         }
 
-        await _clearLocalSession();
+        if (!_localSessionCleared) {
+          await _clearLocalSession();
+        }
 
-        if (operation != _operationGeneration) {
+        if (operation != _mutationGeneration) {
           return false;
         }
 
         await _tokenStorage.saveToken(newToken);
+        _localSessionCleared = false;
 
-        return operation == _operationGeneration;
+        return operation == _mutationGeneration;
       });
 
       if (!prepared) {
@@ -113,13 +117,13 @@ class SessionRepository {
 
       final user = await _apiService.getCurrentUser(token: newToken);
 
-      if (operation != _operationGeneration) {
+      if (operation != _mutationGeneration) {
         return const SessionState.unavailable();
       }
 
       final currentToken = await _tokenStorage.readToken();
 
-      if (operation != _operationGeneration || currentToken != newToken) {
+      if (operation != _mutationGeneration || currentToken != newToken) {
         return const SessionState.unavailable();
       }
 
@@ -127,11 +131,11 @@ class SessionRepository {
     } on ApiException catch (error) {
       if (error.type == ApiErrorType.unauthorized) {
         try {
-          await _clearLocalSessionIfCurrent(
-            operation,
-            token: newToken,
-            tokenReadSucceeded: true,
-          );
+          await _runExclusive(() async {
+            if (operation == _mutationGeneration) {
+              await _clearLocalSession();
+            }
+          });
 
           return const SessionState.unauthenticated();
         } catch (_) {
@@ -146,63 +150,82 @@ class SessionRepository {
   }
 
   Future<void> logout() async {
-    final operation = ++_operationGeneration;
+    // Start reading immediately so a concurrent account switch
+    // cannot consume the first storage read.
+    final tokenFuture = _tokenStorage.readToken().then<String?>(
+      (token) => token,
+      onError: (_) => null,
+    );
+
+    final operation = ++_mutationGeneration;
     String? token;
-    bool readTokenSucceeded = false;
+    var shouldSendRemoteLogout = false;
 
-    try {
-      try {
-        token = await _tokenStorage.readToken();
-        readTokenSucceeded = true;
-      } catch (_) {
-        readTokenSucceeded = false;
-      }
-
-      if (readTokenSucceeded && token != null && token.isNotEmpty) {
-        try {
-          await _apiService.logout(token: token);
-        } catch (_) {
-          // Ignorujemy błędy sieciowe/zdalne API logout, jeśli lokalna sesja
-          // zostanie pomyślnie wyczyszczona. Ewentualny błąd czyszczenia lokalnego
-          // (w bloku finally) nie jest ukrywany.
-        }
-      }
-    } finally {
-      await _clearLocalSessionIfCurrent(
-        operation,
-        token: token,
-        tokenReadSucceeded: readTokenSucceeded,
-      );
-    }
-  }
-
-  Future<void> _clearLocalSessionIfCurrent(
-    int operation, {
-    required String? token,
-    required bool tokenReadSucceeded,
-  }) async {
     await _runExclusive(() async {
-      if (operation != _operationGeneration) {
+      if (operation != _mutationGeneration) {
         return;
       }
 
-      if (tokenReadSucceeded) {
-        final currentToken = await _tokenStorage.readToken();
+      token = await tokenFuture;
 
-        if (operation != _operationGeneration || currentToken != token) {
-          return;
-        }
+      if (operation != _mutationGeneration) {
+        return;
       }
 
       await _clearLocalSession();
+      shouldSendRemoteLogout = true;
     });
+
+    if (shouldSendRemoteLogout && token != null && token!.isNotEmpty) {
+      unawaited(_apiService.logout(token: token!).catchError((_) {}));
+    }
+  }
+
+  Future<SessionState> handleUnauthorized(String? usedToken) async {
+    final operation = _mutationGeneration;
+
+    if (usedToken == null || usedToken.isEmpty) {
+      return const SessionState.unavailable();
+    }
+
+    try {
+      final cleared = await _runExclusive(() async {
+        if (operation != _mutationGeneration) {
+          return false;
+        }
+
+        final currentToken = await _tokenStorage.readToken();
+
+        if (currentToken == null ||
+            currentToken.isEmpty ||
+            currentToken != usedToken) {
+          return false;
+        }
+
+        await _clearLocalSession();
+        return true;
+      });
+
+      if (cleared) {
+        return const SessionState.unauthenticated();
+      }
+
+      return const SessionState.unavailable();
+    } catch (_) {
+      return const SessionState.unavailable(ApiErrorType.unknown);
+    }
   }
 
   Future<void> _clearLocalSession() async {
+    if (_localSessionCleared) {
+      return;
+    }
+
     try {
       await _tokenStorage.deleteToken();
     } finally {
       await _userDataStorage.clearUserData();
+      _localSessionCleared = true;
     }
   }
 

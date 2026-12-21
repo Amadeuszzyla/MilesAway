@@ -84,6 +84,21 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  Future<void> handleUnauthorized(String? usedToken) async {
+    final operation = ++_operationGeneration;
+
+    try {
+      final result = await _sessionRepository.handleUnauthorized(usedToken);
+
+      if (operation == _operationGeneration &&
+          result.status == SessionStatus.unauthenticated) {
+        _state = result;
+        _isLoading = false;
+        _notifyListeners();
+      }
+    } catch (_) {}
+  }
+
   void _notifyListeners() {
     if (!_isDisposed) {
       notifyListeners();

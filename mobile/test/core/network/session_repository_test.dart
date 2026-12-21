@@ -326,12 +326,6 @@ void main() {
   });
 
   test('Logout when readToken fails does not delete new token if account switched concurrently', () async {
-    tokenStorage.token = 'old-token';
-    tokenStorage.failReadOnCall = 1;
-    tokenStorage.readTokenError = Exception('Storage read failed');
-
-    final logoutFuture = repository.logout();
-
     apiService.user = ApiUser(
       id: 2,
       name: 'New User',
@@ -341,6 +335,11 @@ void main() {
       isPublic: true,
       createdAt: DateTime.utc(2026, 1, 2),
     );
+    tokenStorage.token = 'old-token';
+    tokenStorage.failReadOnCall = 1;
+    tokenStorage.readTokenError = Exception('Storage read failed');
+
+    final logoutFuture = repository.logout();
 
     final switchResult = await repository.switchAccount('new-token');
     await logoutFuture;
@@ -508,4 +507,55 @@ void main() {
       expect(userDataStorage.clearCalls, 1);
     },
   );
+
+  test(
+    'handleUnauthorized with null or empty usedToken does not clear session',
+    () async {
+      final nullResult = await repository.handleUnauthorized(null);
+
+      expect(nullResult.status, SessionStatus.unavailable);
+      expect(tokenStorage.token, 'test-token');
+      expect(tokenStorage.deleteCalls, 0);
+      expect(userDataStorage.clearCalls, 0);
+
+      final emptyResult = await repository.handleUnauthorized('');
+
+      expect(emptyResult.status, SessionStatus.unavailable);
+      expect(tokenStorage.token, 'test-token');
+      expect(tokenStorage.deleteCalls, 0);
+      expect(userDataStorage.clearCalls, 0);
+    },
+  );
+
+  test('handleUnauthorized with stale usedToken does not clear new account session', () async {
+    apiService.user = ApiUser(
+      id: 2,
+      name: 'New User',
+      username: 'newuser',
+      email: 'new@example.com',
+      bio: null,
+      isPublic: true,
+      createdAt: DateTime.utc(2026, 1, 2),
+    );
+
+    final switchResult = await repository.switchAccount('new-token');
+    expect(switchResult.status, SessionStatus.authenticated);
+    expect(tokenStorage.token, 'new-token');
+
+    final result = await repository.handleUnauthorized('old-token');
+
+    expect(result.status, SessionStatus.unavailable);
+    expect(tokenStorage.token, 'new-token');
+    expect(tokenStorage.deleteCalls, 1);
+    expect(userDataStorage.clearCalls, 1);
+  });
+
+  test('handleUnauthorized with active usedToken clears session', () async {
+    final result = await repository.handleUnauthorized('test-token');
+
+    expect(result.status, SessionStatus.unauthenticated);
+    expect(tokenStorage.token, isNull);
+    expect(tokenStorage.deleteCalls, 1);
+    expect(userDataStorage.clearCalls, 1);
+  });
 }

@@ -17,10 +17,33 @@ class SessionGate extends StatefulWidget {
 }
 
 class _SessionGateState extends State<SessionGate> {
+  SessionStatus? _previousStatus;
+
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(_handleSessionChange);
     widget.controller.restoreSession();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_handleSessionChange);
+    super.dispose();
+  }
+
+  void _handleSessionChange() {
+    final currentStatus = widget.controller.state?.status;
+
+    if (_previousStatus == SessionStatus.authenticated &&
+        currentStatus != null &&
+        currentStatus != SessionStatus.authenticated) {
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    }
+
+    _previousStatus = currentStatus;
   }
 
   @override
